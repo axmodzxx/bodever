@@ -1,0 +1,12 @@
+[package]
+name = "bodever-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "bodever"
+path = "src/main.rs"
+
+[dependencies]
+bodever-core = { path = "../core" }
