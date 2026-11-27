@@ -5,6 +5,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -46,3 +49,13 @@ jobs:
         with:
           name: bodever-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Publish APK as a GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk bodever-debug.apk
+          gh release create "build-${{ github.run_number }}" bodever-debug.apk \
+            --title "bodever test build ${{ github.run_number }}" \
+            --notes "Debug APK (arm64). Commit ${{ github.sha }}" \
+            --prerelease
