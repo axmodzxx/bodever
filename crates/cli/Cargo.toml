@@ -8,5 +8,10 @@ license.workspace = true
 name = "bodever"
 path = "src/main.rs"
 
+[features]
+default = ["net"]
+net = ["dep:bodever-net"]
+
 [dependencies]
 bodever-core = { path = "../core" }
+bodever-net = { path = "../net", optional = true }

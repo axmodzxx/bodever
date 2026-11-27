@@ -102,7 +102,9 @@ pub fn ensure(http: &dyn Http, d: &Download) -> Result<bool, String> {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     // Write to a temp name first so an interrupted download never leaves a corrupt "valid-looking" file.
-    let tmp = d.dest.with_extension("part");
+    let mut tmp_name = d.dest.clone().into_os_string();
+    tmp_name.push(".part");
+    let tmp = PathBuf::from(tmp_name);
     fs::write(&tmp, &data).map_err(|e| e.to_string())?;
     fs::rename(&tmp, &d.dest).map_err(|e| e.to_string())?;
     Ok(true)

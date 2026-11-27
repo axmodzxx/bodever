@@ -1,0 +1,9 @@
+[package]
+name = "bodever-net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bodever-core = { path = "../core" }
+ureq = "2"

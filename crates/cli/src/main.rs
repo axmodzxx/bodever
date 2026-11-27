@@ -1,5 +1,6 @@
 use bodever_core::auth::{offline_uuid, OfflineAccount};
-use bodever_core::install::{self, CurlHttp, Download};
+use bodever_core::install::{self, CurlHttp, Download, Http};
+use bodever_core::installer::install_version;
 use bodever_core::json::Json;
 use bodever_core::launch::{build_args, LaunchCtx};
 use bodever_core::version::Env;
@@ -22,6 +23,11 @@ USAGE:
 
   bodever bench
       Measure SHA-1 throughput, JSON parsing and launch-command building speed.
+
+  bodever install-version <mc-version> [--fabric] [--root <dir>] [--user <name>]
+                          [--arch <arch>] [--java <path>] [--threads <n>]
+      Download Minecraft (and the newest stable Fabric loader with --fabric) over HTTPS,
+      verify every file, then print the launch command.
 
   bodever install --version <vanilla.json> [--fabric <fabric-profile.json>] [--root <dir>]
                   [--user <name>] [--arch <arch>]
@@ -94,6 +100,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
             println!("{}", cmd.iter().map(|a| shell_quote(a)).collect::<Vec<_>>().join(" "));
             Ok(())
         }
+        Some("install-version") => install_version_cmd(&args[1..]),
         Some("selftest") => selftest(),
         Some("bench") => {
             bench();
@@ -102,17 +109,17 @@ fn run(args: Vec<String>) -> Result<(), String> {
         Some("install") => {
             let o = parse_opts(&args[1..])?;
             let (v, ctx) = load(&o)?;
-            let http = CurlHttp;
+            let http = make_http();
             let mut jobs: Vec<Download> = install::plan_downloads(&v, &ctx);
             if let Some(idx) = install::asset_index_download(&v, &ctx) {
-                install::ensure(&http, &idx)?;
+                install::ensure(&*http, &idx)?;
                 let index = Json::parse(&read(&idx.dest.to_string_lossy())?)?;
                 jobs.extend(install::plan_assets(&index, &ctx)?);
             }
             let total = jobs.len();
             let mut fetched = 0;
             for (i, d) in jobs.iter().enumerate() {
-                if install::ensure(&http, d)? {
+                if install::ensure(&*http, d)? {
                     fetched += 1;
                 }
                 if (i + 1) % 200 == 0 || i + 1 == total {
@@ -127,6 +134,51 @@ fn run(args: Vec<String>) -> Result<(), String> {
             Ok(())
         }
     }
+}
+
+#[cfg(feature = "net")]
+fn make_http() -> Box<dyn Http + Sync> {
+    Box::new(bodever_net::UreqHttp::new())
+}
+
+#[cfg(not(feature = "net"))]
+fn make_http() -> Box<dyn Http + Sync> {
+    Box::new(CurlHttp)
+}
+
+fn install_version_cmd(args: &[String]) -> Result<(), String> {
+    let mc = args.first().filter(|a| !a.starts_with("--")).ok_or("usage: bodever install-version <mc-version> [--fabric] ...")?;
+    let (mut fabric, mut root, mut user, mut arch, mut java, mut threads) =
+        (false, PathBuf::from("./bodever-data"), "Player".to_string(), "arm64".to_string(), "java".to_string(), 8usize);
+    let mut it = args[1..].iter();
+    while let Some(flag) = it.next() {
+        let mut val = || it.next().cloned().ok_or(format!("missing value for {flag}"));
+        match flag.as_str() {
+            "--fabric" => fabric = true,
+            "--root" => root = PathBuf::from(val()?),
+            "--user" => user = val()?,
+            "--arch" => arch = val()?,
+            "--java" => java = val()?,
+            "--threads" => threads = val()?.parse().map_err(|_| "--threads needs a number")?,
+            other => return Err(format!("unknown option {other}")),
+        }
+    }
+    let http = make_http();
+    let started = std::time::Instant::now();
+    let say = |m: &str| {
+        println!("{m}");
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+    };
+    let r = install_version(&*http, &root, mc, fabric, Env::android(&arch), &user, threads, &say)?;
+    println!("\nInstalled {} in {:.1}s: {} files ({} downloaded)", r.version.id, started.elapsed().as_secs_f64(), r.files_total, r.files_downloaded);
+    if let Some(j) = r.version.java_major {
+        println!("Requires Java {j}+");
+    }
+    let mut cmd = vec![java];
+    cmd.extend(build_args(&r.version, &r.ctx));
+    println!("\nLaunch command:\n{}", cmd.iter().map(|a| shell_quote(a)).collect::<Vec<_>>().join(" "));
+    Ok(())
 }
 
 const SAMPLE_VANILLA: &str = include_str!("../../core/tests/fixtures/vanilla.json");

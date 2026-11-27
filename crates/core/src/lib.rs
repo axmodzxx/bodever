@@ -3,8 +3,10 @@
 pub mod auth;
 pub mod hash;
 pub mod install;
+pub mod installer;
 pub mod json;
 pub mod launch;
+pub mod meta;
 pub mod version;
 
 use json::Json;
