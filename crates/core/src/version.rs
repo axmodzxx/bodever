@@ -12,6 +12,24 @@ pub struct Env {
 }
 
 impl Env {
+    /// Environment of the machine we are running on (Windows/macOS/Linux/Android(=linux)).
+    pub fn host() -> Self {
+        let os = if cfg!(windows) {
+            "windows"
+        } else if cfg!(target_os = "macos") {
+            "osx"
+        } else {
+            "linux"
+        };
+        // Mojang rules only ever name "x86" (32-bit) and "arm64"; 64-bit x86 matches neither.
+        let arch = match std::env::consts::ARCH {
+            "aarch64" => "arm64",
+            "x86" => "x86",
+            _ => "x86_64",
+        };
+        Env { os: os.into(), arch: arch.into(), features: vec![] }
+    }
+
     pub fn android(arch: &str) -> Self {
         Env { os: "linux".into(), arch: arch.into(), features: vec![] }
     }

@@ -1,0 +1,75 @@
+name: Desktop (Windows exe)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  verify-linux:
+    # Runs the real thing against Mojang/Fabric servers, which cannot be done from the dev sandbox.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Unit + integration tests
+        run: cargo test --workspace
+
+      - name: Build
+        run: cargo build --release -p bodever-cli
+
+      - name: Self-test
+        run: ./target/release/bodever selftest
+
+      - name: Real install of 1.21.11 + Fabric
+        run: |
+          ./target/release/bodever install-version 1.21.11 --fabric \
+            --root "$RUNNER_TEMP/bv" --java "$JAVA_HOME/bin/java" --user Tester | tail -12
+
+      - name: Smoke launch (software OpenGL, informational)
+        continue-on-error: true
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          MESA_GL_VERSION_OVERRIDE: '4.5'
+          MESA_GLSL_VERSION_OVERRIDE: '450'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb libgl1 libgl1-mesa-dri libglx-mesa0 libopenal1 libxrandr2 libxxf86vm1 libxcursor1 libxi6 libxrender1 libxtst6
+          timeout 150 xvfb-run -a -s "-screen 0 1280x720x24" ./target/release/bodever launch 1.21.11 --fabric \
+            --root "$RUNNER_TEMP/bv" --java "$JAVA_HOME/bin/java" --user Tester --ram 2048 > launch.log 2>&1 || true
+          echo "---- last 40 lines ----"
+          tail -40 launch.log
+          echo "---- markers ----"
+          grep -E "Setting user|Backend library|Loading Minecraft|Fabric|OpenGL|Reloading ResourceManager|Created: " launch.log | head -20 || true
+
+  windows-exe:
+    needs: verify-linux
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build
+        run: cargo build --release -p bodever-cli
+
+      - name: Self-test (on Windows)
+        run: ./target/release/bodever.exe selftest
+
+      - name: Publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp target/release/bodever.exe bodever.exe
+          gh release create "win-${{ github.run_number }}" bodever.exe \
+            --title "bodever Windows build ${{ github.run_number }}" \
+            --notes "Windows x64 command-line launcher. Commit ${{ github.sha }}. Run: bodever.exe launch 1.21.11 --fabric --user YourName" \
+            --prerelease

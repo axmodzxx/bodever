@@ -24,6 +24,11 @@ USAGE:
   bodever bench
       Measure SHA-1 throughput, JSON parsing and launch-command building speed.
 
+  bodever launch <mc-version> [--fabric] [--root <dir>] [--user <name>] [--java <path>]
+                 [--ram <MB>]
+      Install (if needed) and start the game. On Windows x64 the right Java is downloaded
+      automatically unless --java is given.
+
   bodever install-version <mc-version> [--fabric] [--root <dir>] [--user <name>]
                           [--arch <arch>] [--java <path>] [--threads <n>]
       Download Minecraft (and the newest stable Fabric loader with --fabric) over HTTPS,
@@ -49,7 +54,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
         fabric: None,
         root: PathBuf::from("./bodever-data"),
         user: "Player".into(),
-        arch: "arm64".into(),
+        arch: String::new(),
         java: "java".into(),
     };
     let mut it = args.iter();
@@ -79,7 +84,7 @@ fn load(o: &Opts) -> Result<(bodever_core::version::Version, LaunchCtx), String>
         None => parse_version(&vanilla)?,
     };
     let acc = OfflineAccount::new(&o.user)?;
-    let ctx = LaunchCtx::offline(&o.root, &v.id, &v.jar_id, &acc.username, &acc.uuid, Env::android(&o.arch));
+    let ctx = LaunchCtx::offline(&o.root, &v.id, &v.jar_id, &acc.username, &acc.uuid, env_for(&o.arch));
     Ok((v, ctx))
 }
 
@@ -100,6 +105,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
             println!("{}", cmd.iter().map(|a| shell_quote(a)).collect::<Vec<_>>().join(" "));
             Ok(())
         }
+        Some("launch") => launch_cmd(&args[1..]),
         Some("install-version") => install_version_cmd(&args[1..]),
         Some("selftest") => selftest(),
         Some("bench") => {
@@ -146,10 +152,77 @@ fn make_http() -> Box<dyn Http + Sync> {
     Box::new(CurlHttp)
 }
 
+/// Host environment; `--arch` only overrides the architecture string (used by the Android build).
+fn env_for(arch: &str) -> Env {
+    let mut e = Env::host();
+    if !arch.is_empty() {
+        e.arch = arch.to_string();
+    }
+    e
+}
+
+#[cfg(feature = "net")]
+fn find_java(root: &std::path::Path, major: u32, say: &(dyn Fn(&str) + Sync)) -> String {
+    match bodever_net::jre::ensure_java(&bodever_net::UreqHttp::new(), root, major, say) {
+        Ok(p) => p.to_string_lossy().into_owned(),
+        Err(e) => {
+            say(&format!("Could not set up Java {major} automatically ({e}); using `java` from PATH."));
+            "java".to_string()
+        }
+    }
+}
+
+#[cfg(not(feature = "net"))]
+fn find_java(_root: &std::path::Path, major: u32, say: &(dyn Fn(&str) + Sync)) -> String {
+    say(&format!("Automatic Java download is not built in; using `java` from PATH (needs Java {major}+)."));
+    "java".to_string()
+}
+
+fn launch_cmd(args: &[String]) -> Result<(), String> {
+    let mc = args.first().filter(|a| !a.starts_with("--")).ok_or("usage: bodever launch <mc-version> [--fabric] ...")?;
+    let (mut fabric, mut root, mut user, mut java, mut ram) =
+        (false, PathBuf::from("./bodever-data"), "Player".to_string(), None::<String>, 3072u32);
+    let mut it = args[1..].iter();
+    while let Some(flag) = it.next() {
+        let mut val = || it.next().cloned().ok_or(format!("missing value for {flag}"));
+        match flag.as_str() {
+            "--fabric" => fabric = true,
+            "--root" => root = PathBuf::from(val()?),
+            "--user" => user = val()?,
+            "--java" => java = Some(val()?),
+            "--ram" => ram = val()?.parse().map_err(|_| "--ram needs a number of MB")?,
+            other => return Err(format!("unknown option {other}")),
+        }
+    }
+    let http = make_http();
+    let say = |m: &str| {
+        println!("{m}");
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+    };
+    let r = install_version(&*http, &root, mc, fabric, Env::host(), &user, 8, &say)?;
+    let java = match java {
+        Some(j) => j,
+        None => find_java(&root, r.version.java_major.unwrap_or(21), &say),
+    };
+    std::fs::create_dir_all(&r.ctx.game_dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&r.ctx.natives_dir).map_err(|e| e.to_string())?;
+    let mut jvm = vec![format!("-Xmx{ram}M"), format!("-Xms{}M", ram.min(1024))];
+    jvm.extend(build_args(&r.version, &r.ctx));
+    say(&format!("Starting {} as {user} ...", r.version.id));
+    let status = std::process::Command::new(&java)
+        .args(&jvm)
+        .current_dir(&r.ctx.game_dir)
+        .status()
+        .map_err(|e| format!("cannot start `{java}`: {e}"))?;
+    say(&format!("Game exited with {status}"));
+    if status.success() { Ok(()) } else { Err(format!("game exited with {status}")) }
+}
+
 fn install_version_cmd(args: &[String]) -> Result<(), String> {
     let mc = args.first().filter(|a| !a.starts_with("--")).ok_or("usage: bodever install-version <mc-version> [--fabric] ...")?;
     let (mut fabric, mut root, mut user, mut arch, mut java, mut threads) =
-        (false, PathBuf::from("./bodever-data"), "Player".to_string(), "arm64".to_string(), "java".to_string(), 8usize);
+        (false, PathBuf::from("./bodever-data"), "Player".to_string(), String::new(), "java".to_string(), 8usize);
     let mut it = args[1..].iter();
     while let Some(flag) = it.next() {
         let mut val = || it.next().cloned().ok_or(format!("missing value for {flag}"));
@@ -170,7 +243,7 @@ fn install_version_cmd(args: &[String]) -> Result<(), String> {
         use std::io::Write;
         let _ = std::io::stdout().flush();
     };
-    let r = install_version(&*http, &root, mc, fabric, Env::android(&arch), &user, threads, &say)?;
+    let r = install_version(&*http, &root, mc, fabric, env_for(&arch), &user, threads, &say)?;
     println!("\nInstalled {} in {:.1}s: {} files ({} downloaded)", r.version.id, started.elapsed().as_secs_f64(), r.files_total, r.files_downloaded);
     if let Some(j) = r.version.java_major {
         println!("Requires Java {j}+");

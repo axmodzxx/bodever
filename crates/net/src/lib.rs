@@ -1,5 +1,7 @@
 //! HTTPS client for bodever (rustls with bundled root certificates, so no system cert store is needed).
 
+pub mod jre;
+
 use bodever_core::install::Http;
 use std::io::Read;
 use std::time::Duration;

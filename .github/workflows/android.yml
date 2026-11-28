@@ -1,8 +1,7 @@
 name: Android APK
 
+# Android is paused: this workflow only runs when started manually.
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
